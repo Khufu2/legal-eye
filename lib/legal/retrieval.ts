@@ -90,9 +90,12 @@ export function buildSearchQueries(question: string) {
   return [...new Set(plans)];
 }
 
-export async function retrieveEvidence(options: {url:string;key:string;authorization:string;query:string;jurisdictions:string[];organizationId:string;matterId?:string|null;privateContext?:boolean}) {
+export async function retrieveEvidence(options: {url:string;key:string;authorization:string;query:string;jurisdictions:string[];organizationId:string;matterId?:string|null;privateContext?:boolean;signal?:AbortSignal}) {
+  const within = (ms: number) => options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(ms)])
+    : AbortSignal.timeout(ms);
   const rpc = async (name:string,body:unknown) => {
-    const result=await fetch(`${options.url}/rest/v1/rpc/${name}`,{method:'POST',headers:{apikey:options.key,authorization:options.authorization,'content-type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+    const result=await fetch(`${options.url}/rest/v1/rpc/${name}`,{method:'POST',headers:{apikey:options.key,authorization:options.authorization,'content-type':'application/json'},body:JSON.stringify(body),cache:'no-store',signal:within(12_000)});
     if(!result.ok) {
       const scope = name === "search_legal_evidence" ? "Public legal" : "Private firm";
       throw new Error(`${scope} source search is temporarily unavailable (${result.status}). No legal conclusion was generated. Please retry.`);
@@ -109,14 +112,18 @@ export async function retrieveEvidence(options: {url:string;key:string;authoriza
       if (!corpusToken) throw new Error('Cloudflare corpus search configuration is incomplete.');
       const safeQuery=retrievalQuery(options.query);
       const searchQuery=searchTerms(safeQuery).join(' ') || safeQuery;
-      const conceptual=await conceptualSearchQuery(safeQuery);
+      const conceptual=await conceptualSearchQuery(safeQuery,options.signal);
       const focused=/misconduct|disciplinary/i.test(options.query) && /terminat|dismiss|procedur|hearing/i.test(options.query) ? 'employment termination unfair procedure' : null;
-      const plans=[...new Set([focused,searchQuery,conceptual].filter((query):query is string=>Boolean(query)))];
+      const issueQueries = safeQuery.split(/^\s*\d{1,2}[.)]\s+/m).slice(1)
+        .map(issue => searchTerms(issue.split("\n", 1)[0]).slice(0, 5).join(" "))
+        .filter(Boolean);
+      const plans = [...new Set([focused, ...issueQueries, searchQuery, conceptual]
+        .filter((query): query is string => Boolean(query)))].slice(0, 12);
       const responses=await Promise.allSettled(plans.map(async query=>{
         const result = await fetch(`${corpusUrl.replace(/\/$/, '')}/search`, {
           method: 'POST', headers: { authorization: `Bearer ${corpusToken}`, 'content-type': 'application/json' },
           body: JSON.stringify({query,jurisdictions:options.jurisdictions,limit:24}),
-          cache:'no-store',signal:AbortSignal.timeout(25000),
+          cache:'no-store',signal:within(25_000),
         });
         if(!result.ok)throw new Error(`Public legal corpus search is unavailable (${result.status}). No legal conclusion was generated.`);
         const data=await result.json();if(!Array.isArray(data.evidence))throw new Error('Public corpus returned an invalid evidence response.');return data.evidence;
@@ -157,7 +164,7 @@ export async function retrieveEvidence(options: {url:string;key:string;authoriza
     publicSearch(),
     options.privateContext ? rpc('search_private_text',{p_query:privateQuery,p_organization_id:options.organizationId,p_matter_id:options.matterId || null,p_limit:12}) : Promise.resolve([])
   ]);
-  const [rankedPublic,rankedPrivate]=await Promise.all([rerankEvidence(options.query,publicEvidence),rerankEvidence(options.query,privateEvidence)]);
+  const [rankedPublic,rankedPrivate]=await Promise.all([rerankEvidence(options.query,publicEvidence,options.signal),rerankEvidence(options.query,privateEvidence,options.signal)]);
   const firmCitator=options.privateContext===false?{entries:[],coverage:'Firm knowledge disabled',absence_means:'unknown',current_good_law_verified:false}:await lookupFirmTreatment({...options,evidence:rankedPublic.evidence});
   return {firmCitator,partialPublicSearch,publicEvidence:rankedPublic.evidence.slice(0,16),privateEvidence:rankedPrivate.evidence.slice(0,12),retrievalMethods:{public:rankedPublic.method,private:rankedPrivate.method},retrievalState:publicEvidence.length || privateEvidence.length ? 'retrieved' : 'no-evidence'};
 }

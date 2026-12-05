@@ -111,7 +111,7 @@ export function LockeBilling({identity,connect,trialOnly,continueToWorkspace,emb
           </div>}
           {canStartTrial&&!showPayment&&<Button disabled={pending} onClick={()=>void request('trial')}>{pending?'Starting…':'Start free trial'}</Button>}
           {trialOnly&&canContinue&&<Button onClick={continueToWorkspace}>Continue to workspace</Button>}
-          {trialOnly&&status.canManage&&!canStartTrial&&!canContinue&&<><p>Your trial has ended.</p><a href="/?view=settings&amp;section=billing">Open billing settings</a></>}
+          {trialOnly&&status.canManage&&!canStartTrial&&!canContinue&&<><p>{status.access.trial_ends_at?'Your trial has ended.':'Your Starter plan has expired.'}</p><a href="/?view=settings&amp;section=billing">Open billing settings</a></>}
           {!trialOnly&&status.canManage&&status.checkoutEnabled&&!showPayment&&<div><Button variant={canStartTrial?'ghost':'outline'} disabled={pending} onClick={()=>{setShowPayment(true);setError('')}}>Manage payments</Button></div>}
           {showPayment&&status.canManage&&paymentState==='pending'&&<><p>Approve the mobile-money prompt on your phone. You can keep this page open on your computer while it updates.</p></>}
           {showPayment&&status.canManage&&status.checkoutEnabled&&paymentState!=='pending'&&
