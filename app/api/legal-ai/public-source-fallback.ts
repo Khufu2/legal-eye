@@ -101,6 +101,7 @@ async function catalogCandidates(options: {
   token: string;
   supabaseUrl: string;
   supabaseKey: string;
+  signal: AbortSignal;
 }) {
   const terms = queryTerms(options.query);
   if (!terms.length) return { terms, documents: [] as CatalogDocument[] };
@@ -115,6 +116,7 @@ async function catalogCandidates(options: {
   const result = await fetch(`${options.supabaseUrl}/rest/v1/legal_documents?${params}`, {
     headers: { apikey: options.supabaseKey, authorization: `Bearer ${options.token}` },
     cache: "no-store",
+    signal: options.signal,
   });
   if (!result.ok) return { terms, documents: [] as CatalogDocument[] };
   const rows = await result.json().catch(() => []) as CatalogDocument[];
@@ -126,7 +128,7 @@ async function catalogCandidates(options: {
   return { terms, documents: ranked };
 }
 
-async function extractCandidate(document: CatalogDocument, terms: string[]): Promise<OfficialEvidence[]> {
+async function extractCandidate(document: CatalogDocument, terms: string[], signal: AbortSignal): Promise<OfficialEvidence[]> {
   const sourceUrl = officialDownloadUrl(document);
   if (!sourceUrl) return [];
   const controller = new AbortController();
@@ -134,7 +136,7 @@ async function extractCandidate(document: CatalogDocument, terms: string[]): Pro
   try {
     const source = await fetch(sourceUrl, {
       headers: { "user-agent": "LegalEye/0.3 official-source-research" },
-      signal: controller.signal,
+      signal: AbortSignal.any([signal, controller.signal]),
       redirect: "follow",
       cache: "no-store",
     });
@@ -148,12 +150,20 @@ async function extractCandidate(document: CatalogDocument, terms: string[]): Pro
     if (String.fromCharCode(...bytes.slice(0, 5)) !== "%PDF-") return [];
 
     const pdf = await getDocumentProxy(bytes, { maxImageSize: 16_777_216 });
-    if (pdf.numPages < 1 || pdf.numPages > 750) return [];
-    const extraction = extractText(pdf, { mergePages: false });
-    const { text } = await Promise.race([
-      extraction,
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("official_source_extract_timeout")), 24_000)),
-    ]);
+    let cleanup: Promise<void> | undefined;
+    const dispose = () => cleanup ??= pdf.loadingTask.destroy().catch(() => undefined);
+    const stopExtraction = () => { void dispose(); };
+    signal.addEventListener("abort", stopExtraction, { once: true });
+    const { text } = await (async () => {
+      try {
+        signal.throwIfAborted();
+        if (pdf.numPages < 1 || pdf.numPages > 750) return { text: [] };
+        return await extractText(pdf, { mergePages: false });
+      } finally {
+        signal.removeEventListener("abort", stopExtraction);
+        await dispose();
+      }
+    })();
     const pages = Array.isArray(text) ? text : [text];
     const rankedPages = pages
       .map((page, index) => ({ page: String(page ?? "").trim(), pageNumber: index + 1, score: scoreText(String(page ?? ""), terms) }))
@@ -171,7 +181,7 @@ async function extractCandidate(document: CatalogDocument, terms: string[]): Pro
           citation: document.citation ?? undefined,
           content: passage,
           page_number: page.pageNumber,
-          canonical_url: document.canonical_url ?? null,
+          canonical_url: document.canonical_url ?? sourceUrl,
           source_url: sourceUrl,
           jurisdiction_code: document.jurisdiction_code,
           document_type: document.document_type,
@@ -195,11 +205,11 @@ export async function fetchOfficialSourceEvidence(options: {
   token: string;
   supabaseUrl: string;
   supabaseKey: string;
+  signal: AbortSignal;
 }) {
-  const catalog = await catalogCandidates(options);
-  for (const document of catalog.documents.slice(0, 2)) {
-    const evidence = await extractCandidate(document, catalog.terms);
-    if (evidence.length) return evidence;
-  }
-  return [];
+  const signal = AbortSignal.any([options.signal, AbortSignal.timeout(25_000)]);
+  const catalog = await catalogCandidates({ ...options, signal }).catch(() => null);
+  if (!catalog) return [];
+  const results = await Promise.all(catalog.documents.slice(0, 2).map(document => extractCandidate(document, catalog.terms, signal)));
+  return results.flat();
 }

@@ -19,6 +19,7 @@ type OAuth = {
 export function GoogleDocsExport({title,text,disabled=false}:{title:string;text:string;disabled?:boolean}) {
   const [clientId,setClientId]=useState('');
   const [scriptReady,setScriptReady]=useState(false);
+  const [unavailable,setUnavailable]=useState(false);
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState('');
   const [fileId,setFileId]=useState('');
@@ -33,8 +34,12 @@ export function GoogleDocsExport({title,text,disabled=false}:{title:string;text:
     const controller=new AbortController();
     fetch('/api/connections/google',{signal:controller.signal,cache:'no-store'})
       .then(response=>response.ok?response.json():null)
-      .then(config=>{if(active.current&&config?.configured)setClientId(config.clientId);})
-      .catch(()=>{});
+      .then(config=>{
+        if(!active.current||controller.signal.aborted)return;
+        if(config?.exportConfigured)setClientId(config.clientId);
+        else setUnavailable(true);
+      })
+      .catch(()=>{if(active.current&&!controller.signal.aborted)setUnavailable(true);});
     return ()=>{active.current=false;controller.abort();request.current?.abort();};
   },[enabled]);
 
@@ -91,10 +96,11 @@ export function GoogleDocsExport({title,text,disabled=false}:{title:string;text:
   }
 
   return <div>
-    {clientId&&<Script src="https://accounts.google.com/gsi/client" onReady={()=>setScriptReady(true)}/>}
+    {clientId&&<Script src="https://accounts.google.com/gsi/client" onReady={()=>setScriptReady(true)} onError={()=>setUnavailable(true)}/>}
     <Button variant="outline" disabled={disabled||busy||!text.trim()||!scriptReady} onClick={save}>
       {busy?'Exporting…':'Create Google Docs copy'}
     </Button>
+    {unavailable&&<p role="status">Google Docs export is unavailable. You can download a Word copy.</p>}
     {message&&<p role="status">{message}</p>}
     {fileId&&<a href={'https://docs.google.com/document/d/'+fileId+'/edit'} target="_blank" rel="noreferrer">Open Google Doc ↗</a>}
   </div>;

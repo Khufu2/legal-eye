@@ -19,7 +19,9 @@ export function LockeSettings({identity,connect,account,theme,setTheme,billingVi
   const [section,setSection]=useState('account');
   const [displayName,setDisplayName]=useState('');
   const [workspaceName,setWorkspaceName]=useState('');
-  const [loaded,setLoaded]=useState(false);
+  const [loaded,setLoaded]=useState({account:false,workspace:false});
+  const [loadError,setLoadError]=useState({account:false,workspace:false});
+  const [reload,setReload]=useState(0);
   const [saving,setSaving]=useState(false);
   const [feedback,setFeedback]=useState<{error:boolean;text:string}|null>(null);
   const canRename=identity?.role==='owner'||identity?.role==='admin';
@@ -34,17 +36,21 @@ export function LockeSettings({identity,connect,account,theme,setTheme,billingVi
   useEffect(()=>{
     if(!identity)return;
     let active=true;
-    Promise.all([
-      getProfile(identity),
-      workspace<{name:string}[]>(identity,'organizations?select=name&id=eq.'+identity.organization_id),
-    ]).then(([profile,organizations])=>{
+    setLoadError({account:false,workspace:false});
+    void getProfile(identity).then(profile=>{
       if(!active)return;
       setDisplayName(profile.user_metadata?.display_name||'');
-      setWorkspaceName(organizations[0]?.name||'');
-      setLoaded(true);
-    }).catch(()=>{if(active)setFeedback({error:true,text:'Account and workspace settings could not be loaded. Reload to try again.'});});
+      setLoaded(current=>({...current,account:true}));
+    }).catch(()=>{if(active)setLoadError(current=>({...current,account:true}));});
+    void workspace<{name:string}[]>(identity,'organizations?select=name&id=eq.'+identity.organization_id)
+      .then(organizations=>{
+        if(!active)return;
+        if(!organizations[0])throw new Error('Workspace unavailable');
+        setWorkspaceName(organizations[0].name);
+        setLoaded(current=>({...current,workspace:true}));
+      }).catch(()=>{if(active)setLoadError(current=>({...current,workspace:true}));});
     return()=>{active=false;};
-  },[identity]);
+  },[identity,reload]);
 
   async function save(event:FormEvent<HTMLFormElement>,field:'account'|'workspace'){
     event.preventDefault();
@@ -74,7 +80,7 @@ export function LockeSettings({identity,connect,account,theme,setTheme,billingVi
     <nav className="locke-settings-nav" aria-label="Settings sections">
       {(billingVisible?['account','workspace','appearance','billing']:['account','workspace','appearance']).map(item=>
         <Button key={item} variant={section===item?'default':'ghost'} aria-current={section===item?'page':undefined}
-          onClick={()=>{setSection(item);if(loaded)setFeedback(null);}}>{item[0].toUpperCase()+item.slice(1)}</Button>)}
+          onClick={()=>{setSection(item);setFeedback(null);}}>{item[0].toUpperCase()+item.slice(1)}</Button>)}
     </nav>
     {section==='billing'?
       <LockeBilling identity={identity} connect={connect} trialOnly={false} embedded continueToWorkspace={()=>undefined}/>:
@@ -93,20 +99,22 @@ export function LockeSettings({identity,connect,account,theme,setTheme,billingVi
             <h2>Account</h2>
             <p>Sign-in email <strong>{identity.user.email}</strong></p>
             <form onSubmit={event=>void save(event,'account')}>
-              <label className="billing-field">Display name<Input value={displayName} onChange={event=>setDisplayName(event.target.value)} maxLength={100} disabled={!loaded}/></label>
-              <div><Button type="submit" disabled={saving||!loaded}>Save profile</Button></div>
+              <label className="billing-field">Display name<Input value={displayName} onChange={event=>setDisplayName(event.target.value)} maxLength={100} disabled={!loaded.account||saving}/></label>
+              <div><Button type="submit" disabled={saving||!loaded.account}>Save profile</Button></div>
             </form>
           </>:<>
             <h2>Workspace</h2>
             <p>Role <strong>{identity.role}</strong></p>
             <form onSubmit={event=>void save(event,'workspace')}>
-              <label className="billing-field">Workspace name<Input value={workspaceName} onChange={event=>setWorkspaceName(event.target.value)} required minLength={2} maxLength={100} disabled={!loaded||!canRename}/></label>
-              {canRename?<div><Button type="submit" disabled={saving||!loaded}>Save workspace name</Button></div>:<p>Owners and administrators can rename this workspace.</p>}
+              <label className="billing-field">Workspace name<Input value={workspaceName} onChange={event=>setWorkspaceName(event.target.value)} required minLength={2} maxLength={100} disabled={!loaded.workspace||!canRename||saving}/></label>
+              {canRename?<div><Button type="submit" disabled={saving||!loaded.workspace}>Save workspace name</Button></div>:<p>Owners and administrators can rename this workspace.</p>}
             </form>
             <div className="locke-settings-actions"><Button variant="outline" onClick={account}>Switch workspace</Button>
               <a href="/?view=trust">Team access and invitations</a></div>
           </>}
-          {!loaded&&!feedback&&<p role="status">Loading settings…</p>}
+          {(section==='account'||section==='workspace')&&!loaded[section]&&
+            (loadError[section]?<div role="alert"><p>These settings could not be loaded.</p><Button variant="outline" onClick={()=>setReload(value=>value+1)}>Try again</Button></div>:
+              <p role="status">Loading settings…</p>)}
           {feedback&&<p role={feedback.error?'alert':'status'} className={feedback.error?'billing-error':undefined}>{feedback.text}</p>}
         </>}
       </section>}
@@ -118,7 +126,7 @@ async function getProfile(identity:Identity,displayName?:string):Promise<{user_m
     method:displayName===undefined?'GET':'PUT',
     headers:{apikey:supabaseKey,Authorization:'Bearer '+identity.access_token,'content-type':'application/json'},
     body:displayName===undefined?undefined:JSON.stringify({data:{display_name:displayName}}),
-    cache:'no-store',
+    cache:'no-store',signal:AbortSignal.timeout(10_000),
   });
   if(!response.ok)throw new Error('Profile request failed');
   return response.json();
