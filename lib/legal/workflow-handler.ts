@@ -1,19 +1,19 @@
 import { z } from 'zod';
 import { POST as legalAI } from '@/app/api/legal-ai/route';
 import { POST as legalWork } from '@/app/api/legal-work/route';
-import { orderWorkflow,needsApproval,type WorkflowNode,type WorkflowEdge,type StepResult } from '@/lib/legal/workflow';
-const inputSchema=z.object({organization_id:z.string().uuid(),workflow_id:z.string().uuid().optional(),run_id:z.string().uuid().optional(),command:z.enum(['start','advance','approve','cancel']),document_ids:z.array(z.string().uuid()).max(12).default([]),jurisdictions:z.array(z.string().min(2).max(16)).max(10).default(['TZ']),approval_note:z.string().trim().min(3).max(2000).optional(),expected_node_key:z.string().max(120).optional()});
+import { orderWorkflow,needsApproval,workflowStepLeaseMs,type WorkflowNode,type WorkflowEdge,type StepResult } from '@/lib/legal/workflow';
+const inputSchema=z.object({organization_id:z.string().uuid(),workflow_id:z.string().uuid().optional(),run_id:z.string().uuid().optional(),command:z.enum(['start','advance','approve','cancel']),document_ids:z.array(z.string().uuid()).max(12).default([]),jurisdictions:z.array(z.string().min(2).max(16)).max(10).default(['TZ']),approval_note:z.string().trim().min(3).max(2000).optional(),expected_node_key:z.string().max(120).optional(),queue_only:z.boolean().default(false)});
 export async function executeWorkflowCommand(request:Request){
  const url=process.env.NEXT_PUBLIC_SUPABASE_URL,key=process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,authorization=request.headers.get('authorization')||'';
  const reply=(body:unknown,status=200)=>Response.json(body,{status,headers:{'cache-control':'no-store'}});
  if(!url||!key)return reply({error:'Server configuration is incomplete'},503);
  if(!authorization.startsWith('Bearer '))return reply({error:'Authentication required'},401);
  const headers={apikey:key,authorization,'content-type':'application/json',Prefer:'return=representation'};
- const db=async(path:string,body?:unknown,method=body?'POST':'GET')=>{const r=await fetch(`${url}/rest/v1/${path}`,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store'});const data=await r.json().catch(()=>null);if(!r.ok)throw new Error(data?.message||'Workspace request failed');return data;};
+ const db=async(path:string,body?:unknown,method=body?'POST':'GET')=>{const r=await fetch(`${url}/rest/v1/${path}`,{method,headers,body:body?JSON.stringify(body):undefined,cache:'no-store',signal:AbortSignal.timeout(10000)});const data=await r.json().catch(()=>null);if(!r.ok)throw new Error(data?.message||'Workspace request failed');return data;};
  let claimed:{id:string;execution_revision:number}|null=null;
  try{
  const input=inputSchema.parse(await request.json());
- const auth=await fetch(`${url}/auth/v1/user`,{headers,cache:'no-store'});if(!auth.ok)return reply({error:'Session expired'},401);const user=await auth.json();
+ const auth=await fetch(`${url}/auth/v1/user`,{headers,cache:'no-store',signal:AbortSignal.timeout(10000)});if(!auth.ok)return reply({error:'Session expired'},401);const user=await auth.json();
  const members=await db(`organization_members?select=role&organization_id=eq.${input.organization_id}&user_id=eq.${user.id}&is_active=is.true`);if(!members.length)return reply({error:'Organization access denied'},403);
  if(input.command==='start'){
   if(!input.workflow_id)return reply({error:'Choose a workflow'},400);
@@ -34,19 +34,22 @@ export async function executeWorkflowCommand(request:Request){
  if(!node)return reply({error:'The run has no pending step. Start a new run if its state is inconsistent.'},409);
  if(input.expected_node_key&&input.expected_node_key!==node.node_key)return reply({run});
  if(needsApproval(node)&&input.command!=='approve'){
-  const [waiting]=await db(`workflow_runs?id=eq.${run.id}&execution_revision=eq.${run.execution_revision}`,{status:'waiting_for_human',current_node_key:node.node_key,lease_until:null},'PATCH');return reply({run:waiting});
+  if(run.status==='waiting_for_human')return reply({run});
+  const [waiting]=await db(`workflow_runs?id=eq.${run.id}&execution_revision=eq.${run.execution_revision}`,{status:'waiting_for_human',execution_revision:run.execution_revision+1,current_node_key:node.node_key,lease_until:null},'PATCH');
+  return waiting?reply({run:waiting}):reply({error:'The workflow changed. Refresh and retry.'},409);
  }
+ if(input.command==='advance'&&input.queue_only)return reply({run});
  if(input.command==='approve'&&(!needsApproval(node)||!input.approval_note))return reply({error:'An approval checkpoint and a written approval note are required.'},400);
- const [locked]=await db(`workflow_runs?id=eq.${run.id}&execution_revision=eq.${run.execution_revision}`,{status:'running',execution_revision:run.execution_revision+1,lease_until:new Date(Date.now()+180000).toISOString(),current_node_key:node.node_key,error:null},'PATCH');
+ const [locked]=await db(`workflow_runs?id=eq.${run.id}&execution_revision=eq.${run.execution_revision}`,{status:'running',execution_revision:run.execution_revision+1,lease_until:new Date(Date.now()+workflowStepLeaseMs).toISOString(),current_node_key:node.node_key,error:null},'PATCH');
  if(!locked)return reply({error:'Another request changed this run. Refresh and retry.'},409);claimed=locked;
- const call=async(fn:typeof legalAI,body:Record<string,unknown>)=>{const r=await fn(new Request(new URL('/api/internal',request.url),{method:'POST',headers:{authorization,'content-type':'application/json'},body:JSON.stringify({organization_id:input.organization_id,...body})}));const data=await r.json();if(!r.ok)throw new Error(data.error||'The workflow step failed');return data;};
+ const call=async(fn:typeof legalAI,body:Record<string,unknown>)=>{const r=await fn(new Request(new URL('/api/internal',request.url),{method:'POST',headers:{authorization,'content-type':'application/json'},body:JSON.stringify({organization_id:input.organization_id,...body}),signal:request.signal}));const data=await r.json();if(!r.ok)throw new Error(data.error||'The workflow step failed');return data;};
  const context=steps.map(s=>`## ${s.title}\n${s.output}`).join('\n\n').slice(-65000);
  const instructions=node.configuration.instructions||node.configuration.title||node.node_key;
  let output='';
  if(needsApproval(node))output=`Approved by the run owner. ${input.approval_note}`;
  else if(node.node_type==='trigger')output=`Run started with ${run.input.document_ids.length} selected document(s).`;
  else if(node.node_type==='delivery')output=context||'No generated output.';
- else if(node.node_type==='research'){const data=await call(legalAI,{action:'research',query:instructions.slice(0,4000),jurisdictions:run.input.jurisdictions,matter_id:run.matter_id,use_firm_knowledge:true});output=data.answer+'\n\n'+[...(data.publicEvidence||[]),...(data.privateEvidence||[])].map((e:{title:string;content:string;canonical_url?:string},i:number)=>`Source ${i+1}: ${e.title}\n${e.canonical_url||'Private document'}\n${e.content}`).join('\n\n');}
+ else if(node.node_type==='research'){const data=await call(legalAI,{action:'research',query:instructions.slice(0,4000),jurisdictions:run.input.jurisdictions,matter_id:run.matter_id,use_firm_knowledge:true});if(data.verification_status!=='passage_checks_passed')throw new Error('Research requires source review before downstream drafting. Review the question and its authorities in Research.');output=data.answer+'\n\n'+[...(data.publicEvidence||[]),...(data.privateEvidence||[])].map((e:{title:string;content:string;canonical_url?:string},i:number)=>`Source ${i+1}: ${e.title}\n${e.canonical_url||'Private document'}\n${e.content}`).join('\n\n');}
  else if(node.node_type==='draft'){const data=await call(legalAI,{action:'draft',instructions,context,jurisdictions:run.input.jurisdictions});output=data.content;}
  else {const documents=run.input.document_ids as string[];if(node.node_type==='review'&&!documents.length)throw new Error('This review step requires a selected processed document. Start a new run with its source files.');const data=await call(legalWork,{action:'run_agent',objective:instructions,document_ids:documents,skill_instructions:context.slice(-16000)});output=[data.executive_summary,data.deliverable,...(data.uncertainties||[])].join('\n\n');}
  const step:StepResult={key:node.node_key,title:node.configuration.title||node.node_key,type:node.node_type,status:'complete',output,completed_at:new Date().toISOString(),...(needsApproval(node)?{approved_by:user.id,approval_note:input.approval_note}: {})};

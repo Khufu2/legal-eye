@@ -17,3 +17,6 @@ export const needsApproval=(node:WorkflowNode)=>node.node_type==='human_checkpoi
 export function workflowApiUrl(appUrl=process.env.NEXT_PUBLIC_APP_URL||'https://app.lockeslaw.xyz'){
  return new URL('/api/workflows',appUrl).toString();
 }
+
+// Leave room for a 230-second research invocation and checkpoint writes.
+export const workflowStepLeaseMs = 270_000;

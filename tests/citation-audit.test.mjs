@@ -25,3 +25,13 @@ test('verbatim quotation checks distinguish altered language and warn on OCR',()
  assert.equal(good.unmatchedQuotationCount,0);assert.ok(good.warnings.some(w=>w.includes('OCR')));assert.equal(good.requiresLawyerReview,true);
  const bad=auditResearchCitations('“The recipient must disclose confidential information immediately.” [F1]',[],[{content:source}]);assert.equal(bad.unmatchedQuotationCount,1);
 });
+
+test('hypothetical facts can be quoted without passing an altered legal quotation',()=>{
+ const facts="The contractor’s notice arrived after the specified deadline.";
+ const passage="The Court shall consider a valid agreement.";
+ const quotedFacts=auditResearchCitations(`“The contractor's notice arrived after the specified deadline.” The stay turns on the agreement [P1].`,[{content:passage}],[],facts);
+ assert.equal(quotedFacts.passed,true);
+ const alteredAuthority=auditResearchCitations('“The Court shall disregard a valid agreement.” [P1]',[{content:passage}],[],facts);
+ assert.equal(alteredAuthority.passed,false);
+ assert.equal(alteredAuthority.unmatchedQuotationCount,1);
+});
