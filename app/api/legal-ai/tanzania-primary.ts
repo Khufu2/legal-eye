@@ -35,8 +35,8 @@ function pinsFor(query: string): Pin[] {
     ] : []),
     ...(interim ? [
       ...(arbitrationQuestion ? [{ source: arbitration, pages: [33, 34], anchor: /preserving evidence or assets/i, label: "Arbitration Act interim court powers (s. 51)" }] : []),
-      { source: civil, pages: [229, 230], label: "Attachment before judgment and security" },
-      { source: civil, pages: [231, 232], label: "Temporary injunction and notice" },
+      { source: civil, pages: [229, 230], label: "Order XXXVI rules 6–7: attachment before judgment and security" },
+      { source: civil, pages: [231, 232], label: "Order XXXVII rules 1–4: temporary injunction and notice" },
       { source: cases.sea, pages: [22, 23, 24, 25], label: "Court of Appeal on attachment before judgment" },
     ] : []),
     ...(contractQuestion && /\bterminat|breach|\bnotice\b/i.test(query) ? [
