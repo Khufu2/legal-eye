@@ -13,6 +13,7 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
 
 const localBindingConfig = {
   name: "locke-web",
+  routes: ["app.lockeslaw.xyz/*","lockeslaw.xyz/*","www.lockeslaw.xyz/*"].map(pattern=>({pattern,zone_name:"lockeslaw.xyz"})),
   compatibility_date: "2026-12-10",
   main: "./worker/index.ts",
   compatibility_flags: ["nodejs_compat"],
