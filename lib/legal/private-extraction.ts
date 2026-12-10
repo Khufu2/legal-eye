@@ -1,5 +1,5 @@
 import {inflateRawSync} from "node:zlib";
-import {extractText,getDocumentProxy,createIsomorphicCanvasFactory} from "unpdf";
+import {extractText,getDocumentProxy} from "unpdf";
 export function docxText(bytes:Uint8Array){
  const data=Buffer.from(bytes);let end=-1;for(let i=data.length-22;i>=Math.max(0,data.length-65557);i--){if(data.readUInt32LE(i)===0x06054b50){end=i;break;}}if(end<0)throw new Error('Invalid DOCX archive');let cursor=data.readUInt32LE(end+16);const count=data.readUInt16LE(end+10);let document='';
  for(let i=0;i<count;i++){if(data.readUInt32LE(cursor)!==0x02014b50)throw new Error('Invalid archive directory');const method=data.readUInt16LE(cursor+10),size=data.readUInt32LE(cursor+20),unpacked=data.readUInt32LE(cursor+24),nameLength=data.readUInt16LE(cursor+28),extra=data.readUInt16LE(cursor+30),comment=data.readUInt16LE(cursor+32),offset=data.readUInt32LE(cursor+42),name=data.subarray(cursor+46,cursor+46+nameLength).toString('utf8');if(name==='word/document.xml'){if(unpacked>4000000)throw new Error('The document text exceeds the import limit.');const start=offset+30+data.readUInt16LE(offset+26)+data.readUInt16LE(offset+28);const compressed=data.subarray(start,start+size);if(method!==0&&method!==8)throw new Error('Unsupported document compression');document=(method===0?compressed:inflateRawSync(compressed,{maxOutputLength:4000000})).toString('utf8');break;}cursor+=46+nameLength+extra+comment;}
@@ -11,8 +11,7 @@ export function docxText(bytes:Uint8Array){
 export async function extractPrivateFile(bytes:Uint8Array,name:string,mime:string){
  if(bytes.length>20_971_520)throw new Error("Choose a file under 20 MB.");
  if(/\.pdf$/i.test(name)||mime==="application/pdf"){
- const CanvasFactory=await createIsomorphicCanvasFactory(()=>import('@napi-rs/canvas'));
- const pdf=await getDocumentProxy(bytes,{CanvasFactory,maxImageSize:16_777_216});
+ const pdf=await getDocumentProxy(bytes,{maxImageSize:16_777_216});
  try{if(pdf.numPages>500)throw new Error("Choose a PDF under 500 pages.");
  const result=await extractText(pdf,{mergePages:false});
  const pages=result.text.map((content,index)=>({page_number:index+1,content}));
